@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Midnight Circuit: Road Layout v4</title>
+<meta name="claude:search" content="A 3D prototype of an arcade racing game road: a closed night circuit with a banked sweeper, chicane, steep crest, tight hairpin with a narrow twisty orange shortcut, an S-bend, an elevated cyan high road and a big banked U-turn, with road width that changes along the lap. Neon cyan and orange barriers, boost pads and pickups. Orbit the whole track from above or switch to a chase camera that drives along it, with a minimap and section shortcuts. Similar to a Blur-style kart racer track preview.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--chip:rgba(10,16,34,.78);--fg:#e8f1ff;--dim:#93a7cc;--acc:#22d3ee;--line:rgba(147,167,204,.28)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--chip:rgba(5,9,22,.84);--line:rgba(147,167,204,.22)}}
+:root[data-theme="dark"]{--chip:rgba(5,9,22,.84);--line:rgba(147,167,204,.22)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0}
+body{background:#060a16;color:var(--fg);font:600 12px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;touch-action:none}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.p{position:fixed;background:var(--chip);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(8px)}
+#top{left:10px;top:calc(env(safe-area-inset-top,0px) + 10px);padding:8px 12px;font-size:13px}
+#top small{display:block;color:var(--dim);font-weight:500;margin-top:2px}
+#mm{right:10px;top:calc(env(safe-area-inset-top,0px) + 10px);width:104px;height:104px}
+#bar{left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);padding:6px;display:flex;gap:6px;overflow-x:auto}
+button{flex:none;font:inherit;color:var(--fg);background:transparent;border:1px solid var(--line);border-radius:9px;padding:9px 12px;touch-action:manipulation}
+button.on{background:var(--acc);color:#04101a;border-color:var(--acc)}
+#hud{left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);padding:6px 14px;font-size:15px;display:none}
+#bst{color:#a3ff3c;opacity:0;margin-left:8px;font-style:normal}
+</style>
+</head>
+<body>
+<div id="top" class="p">Midnight Circuit<small id="info"></small></div>
+<canvas id="mm" class="p"></canvas>
+<div id="hud" class="p"><span id="spd">0</span> km/h<i id="bst">Boost</i></div>
+<div id="bar" class="p"><button id="bo" class="on">Overview</button><button id="bd">Drive</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),V3=THREE.Vector3,hw=12;
+// Control points [x, height, z]: start straight, banked sweeper, chicane, crest, tight hairpin, climb, long run, big banked bowl
+const C=[[-200,0,0],[-60,0,0],[100,0,0],[215,.5,0],[262,1,4],[292,2,36],[302,3,95],[298,4,180],[290,5,235],
+[272,6,290],[306,7,345],[272,8,400],[285,10,470],[265,13,540],[225,18.5,590],[160,11,626],[95,7,627],
+[30,4,630],[-40,4,616],[-75,3,576],[-40,3,536],[30,3,522],[95,3,526],[135,3,520],[152,4,490],[152,6,420],
+[152,9,320],[150,12,230],[140,10,170],[115,8,138],[70,5.5,152],[20,4,112],[-40,3,152],[-100,2.6,118],[-170,2,138],
+[-260,1,140],[-310,.8,120],[-330,.5,70],[-310,.2,20],[-260,0,0]];
+const curve=new THREE.CatmullRomCurve3(C.map(p=>new V3(...p)),true,'centripetal');
+const N=1600,P=curve.getSpacedPoints(N).slice(0,N),L=curve.getLength(),ds=L/N;
+const sm=(a,w,n)=>{for(let k=0;k<n;k++)a=a.map((_,i)=>{let s=0;for(let j=-w;j<=w;j++)s+=a[(i+j+N)%N];return s/(2*w+1)});return a};
+const T=P.map((_,i)=>P[(i+1)%N].clone().sub(P[(i-1+N)%N]).normalize());
+const ks=sm(T.map((t,i)=>{const n=T[(i+1)%N];return -(t.z*n.x-t.x*n.z)/ds}),4,6); // + = right turn
+const bk=sm(ks.map(v=>Math.max(-.32,Math.min(.32,v*32))),10,10); // banking leans into the turn
+const F=P.map((p,i)=>{const t=T[i],fr=new V3(-t.z,0,t.x).normalize(),u0=new V3().crossVectors(fr,t),b=bk[i],c=Math.cos(b),s=Math.sin(b);
+ return{p,t,r:fr.clone().multiplyScalar(c).addScaledVector(u0,-s),u:u0.clone().multiplyScalar(c).addScaledVector(fr,s)}});
+const near=(x,z)=>{let b=0,d=1e9;P.forEach((p,i)=>{const e=(p.x-x)**2+(p.z-z)**2;if(e<d){d=e;b=i}});return b};
+// Half-width per sample: roomy start and bowl, squeezed chicane and hairpin
+const RW=(()=>{const A=[[-100,0,9],[271,29,6.5],[300,100,8],[306,345,5.5],[225,590,7],[-75,576,5],[152,300,7],[-20,130,6.5],[-330,70,12]].map(([x,z,w])=>[near(x,z),w]).sort((a,b)=>a[0]-b[0]);
+ const o=[];for(let i=0;i<N;i++){let a=A[A.length-1],b=A[0];for(let j=0;j<A.length;j++)if(A[j][0]<=i){a=A[j];b=A[(j+1)%A.length]}
+  const sa=a[0],sb=b[0]+(b[0]<=sa?N:0);o.push(a[1]+(b[1]-a[1])*Math.min(1,((i-sa+N)%N)/(sb-sa)))}return sm(o,12,8)})();
+
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.domElement.id='c';document.body.prepend(R.domElement);
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x060a16);sc.fog=new THREE.Fog(0x060a16,900,2600);
+const cam=new THREE.PerspectiveCamera(60,1,2,4000);
+const dl=new THREE.DirectionalLight(0xffffff,.6);dl.position.set(200,400,150);
+sc.add(new THREE.HemisphereLight(0x9bb4ff,0x1a2236,1),dl);
+const lam=(c,x={})=>new THREE.MeshLambertMaterial(Object.assign({color:c,side:2},x));
+const bas=(c,x={})=>new THREE.MeshBasicMaterial(Object.assign({color:c,side:2,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2},x));
+const RED=new THREE.Color(0xef4444),WHT=new THREE.Color(0xe2e8f0);
+
+function ribbon(prof,mat,o={}){
+ const pos=[],col=[],idx=[],m=prof.length;
+ for(let i=0;i<=N;i++){const f=F[i%N];for(const[l,v]of prof){const q=f.p.clone().addScaledVector(f.r,l*RW[i%N]/hw).addScaledVector(f.u,v);pos.push(q.x,q.y,q.z)}
+  if(o.col){const c=o.col(i%N);for(let j=0;j<m;j++)col.push(c.r,c.g,c.b)}}
+ for(let i=0;i<N;i++){if(o.skip&&o.skip(i))continue;for(let j=0;j<m-1;j++){const a=i*m+j,b=a+1,c=a+m,d=c+1;idx.push(a,b,c,b,d,c)}}
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+ if(o.col)g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+ g.setIndex(idx);g.computeVertexNormals();sc.add(new THREE.Mesh(g,mat));
+}
+ribbon([[-hw,0],[hw,0]],lam(0x1b2336));
+for(const s of[-1,1]){
+ ribbon([[s*(hw-.9),.1],[s*(hw-.5),.1]],bas(0xdbe7ff));
+ ribbon([[s*hw,.06],[s*(hw+1.2),.1]],lam(0xffffff,{vertexColors:true}),{col:i=>(i/4|0)%2?RED:WHT,skip:i=>!(s*ks[i]>.004)}); // kerbs on the inside of corners only
+ ribbon([[s*(hw+1.2),.1],[s*(hw+2.6),.1]],lam(0x0f1626));
+ ribbon([[s*(hw+2.6),.1],[s*(hw+2.6),1.2],[s*(hw+3.2),1.2],[s*(hw+3.2),-1.2]],lam(0x2c3857));
+ ribbon([[s*(hw+2.55),.75],[s*(hw+2.55),.95]],bas(s<0?0x22d3ee:0xf97316));
+}
+ribbon([[-hw-3.2,-1.2],[hw+3.2,-1.2]],lam(0x0a0f1c));
+ribbon([[-.15,.1],[.15,.1]],bas(0xf59e0b),{skip:i=>i%12>=6});
+
+// Shortcut lane across the hairpin (layout preview: the drive-mode car still follows the main loop)
+const SC=new THREE.CatmullRomCurve3([[150,10,626],[120,8.5,598],[80,6,590],[60,5,572],[100,4,556],[135,3,520]].map(p=>new V3(...p)),false,'centripetal').getSpacedPoints(60);
+const lane=(prof,mat,Q=SC)=>{const pos=[],idx=[],m=prof.length;Q.forEach((p,i)=>{const t=Q[Math.min(60,i+1)].clone().sub(Q[Math.max(0,i-1)]).normalize(),r=new V3(-t.z,0,t.x);for(const[l,v]of prof){const q=p.clone().addScaledVector(r,l);pos.push(q.x,q.y+v,q.z)}});
+ for(let i=0;i<60;i++)for(let j=0;j<m-1;j++){const a=i*m+j;idx.push(a,a+1,a+m,a+1,a+m+1,a+m)}
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setIndex(idx);g.computeVertexNormals();sc.add(new THREE.Mesh(g,mat))};
+lane([[-3.75,.08],[3.75,.08]],lam(0x2a2233,{polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
+lane([[-3.75,.2],[-3.1,.2]],bas(0xf97316));lane([[3.1,.2],[3.75,.2]],bas(0xf97316));
+// High road: narrow elevated bypass of the climb (cyan edges)
+const HI=new THREE.CatmullRomCurve3([[152,4,500],[182,8,470],[190,13,400],[190,17,300],[182,19,250],[150,12,222]].map(p=>new V3(...p)),false,'centripetal').getSpacedPoints(60);
+lane([[-3.5,.08],[3.5,.08]],lam(0x1f2a3d,{polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}),HI);
+lane([[-3.5,.2],[-2.9,.2]],bas(0x22d3ee),HI);lane([[2.9,.2],[3.5,.2]],bas(0x22d3ee),HI);
+// Boost pads
+const padMat=bas(0xa3ff3c,{transparent:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3});
+const pads=[[290,110],[272,410],[120,524],[145,200],[-170,138]].map(([x,z])=>near(x,z)-7);
+pads.forEach(i0=>ribbon([[-5.4,.12],[5.4,.12]],padMat,{skip:i=>i<i0||i>=i0+16||(i-i0)%4>=2}));
+// Pickups: rows of three
+const pk=[],pkG=new THREE.OctahedronGeometry(1.1),pkM=bas(0xff4fd8);
+[[200,0],[298,160],[316,345],[235,585],[-75,576],[152,380],[-60,132],[-330,70]].forEach(([x,z])=>{const j0=near(x,z),f=F[j0],k=RW[j0]/hw;for(const l of[-6,0,6]){const m=new THREE.Mesh(pkG,pkM);m.position.copy(f.p).addScaledVector(f.r,l*k).addScaledVector(f.u,1.8);sc.add(m);pk.push(m)}});
+// Pillars under raised sections, plus a floor grid for scale
+const pil=[];for(let i=0;i<N;i+=30)if(F[i].p.y>4)pil.push(F[i]);
+const im=new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1,1,8),lam(0x1b2236),pil.length),dm=new THREE.Object3D();
+pil.forEach((f,j)=>{dm.position.set(f.p.x,(f.p.y-4.2)/2,f.p.z);dm.scale.set(1,f.p.y+1.8,1);dm.updateMatrix();im.setMatrixAt(j,dm.matrix)});sc.add(im);
+const gr=new THREE.GridHelper(1600,80,0x1d2c52,0x121b33);gr.position.set(0,-3,300);sc.add(gr);
+// Car
+const car=new THREE.Group(),cb=new THREE.Mesh(new THREE.BoxGeometry(1.4,.5,1.8),bas(0x22d3ee)),tl=new THREE.Mesh(new THREE.BoxGeometry(1.7,.18,.1),bas(0xff3b3b));
+cb.position.set(0,.5,-.3);tl.position.set(0,.1,-2.1);car.add(new THREE.Mesh(new THREE.BoxGeometry(2,.6,4.2),lam(0xdbe7ff)),cb,tl);sc.add(car);
+
+// Minimap
+const mm=$('#mm'),mc=mm.getContext('2d'),W=140,bx=[-345,325],bz=[-15,645];mm.width=mm.height=W;
+const sx=x=>8+(x-bx[0])/(bx[1]-bx[0])*(W-16),sz=z=>8+(z-bz[0])/(bz[1]-bz[0])*(W-16);
+const base=document.createElement('canvas');base.width=base.height=W;const bc=base.getContext('2d');
+bc.lineWidth=4;bc.lineJoin='round';bc.strokeStyle='#22d3ee';bc.beginPath();P.forEach((p,i)=>i?bc.lineTo(sx(p.x),sz(p.z)):bc.moveTo(sx(p.x),sz(p.z)));bc.closePath();bc.stroke();
+bc.strokeStyle='#f97316';bc.lineWidth=3;bc.beginPath();SC.forEach((p,i)=>i?bc.lineTo(sx(p.x),sz(p.z)):bc.moveTo(sx(p.x),sz(p.z)));bc.stroke();
+bc.strokeStyle='#38bdf8';bc.lineWidth=2;bc.beginPath();HI.forEach((p,i)=>i?bc.lineTo(sx(p.x),sz(p.z)):bc.moveTo(sx(p.x),sz(p.z)));bc.stroke();
+bc.fillStyle='#a3ff3c';pads.forEach(i=>bc.fillRect(sx(P[i+8].x)-3,sz(P[i+8].z)-3,6,6));
+
+// State and camera
+let d=0,spd=60,boost=0,mode='orbit',yaw=.35,pit=1,dist=950,drag=false;const tgt=new V3(),look=new V3();
+const ov=()=>{tgt.set(0,5,300);dist=innerWidth<innerHeight?1500:950;pit=1;yaw=.35};ov();
+const ys=P.map(p=>p.y);$('#info').textContent=(L/1000).toFixed(1)+' km, '+Math.round(Math.max(...ys)-Math.min(...ys))+' m climb';
+function at(s){s=((s%N)+N)%N;const i=s|0,a=s-i,A=F[i],B=F[(i+1)%N],t=A.t.clone().lerp(B.t,a).normalize(),u=A.u.clone().lerp(B.u,a).normalize();return{p:A.p.clone().lerp(B.p,a),t,u,r:new V3().crossVectors(t,u)}}
+const S=[['Start',-100,0],['Sweeper',271,29],['Chicane',316,345],['Crest',225,590],['Hairpin',-75,576],['Shortcut',80,590],['S-Bend',-20,130],['Climb',152,300],['High Road',190,330],['Bowl',-330,70]];
+const setMode=m=>{mode=m;$('#bo').classList.toggle('on',m=='orbit');$('#bd').classList.toggle('on',m=='drive');$('#hud').style.display=m=='drive'?'block':'none';look.copy(tgt)};
+$('#bo').onclick=()=>{ov();setMode('orbit')};$('#bd').onclick=()=>setMode('drive');
+S.forEach(([n,x,z])=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>{const i=near(x,z),f=F[i];
+ if(mode=='drive')d=((i*ds-45)%L+L)%L;else{tgt.copy(f.p);dist=190;pit=.62;yaw=Math.atan2(-f.t.x,-f.t.z)+.5}};$('#bar').append(b)});
+
+// Input
+const cv=R.domElement,pts=new Map();let pd=0;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);drag=true;pd=0});
+cv.addEventListener('pointermove',e=>{const o=pts.get(e.pointerId);if(!o)return;const n=[e.clientX,e.clientY];
+ if(pts.size==1&&mode=='orbit'){yaw-=(n[0]-o[0])*.006;pit=Math.max(.1,Math.min(1.5,pit+(n[1]-o[1])*.006))}
+ pts.set(e.pointerId,n);
+ if(pts.size==2){const[a,b]=[...pts.values()],q=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pd&&mode=='orbit')dist=Math.max(60,Math.min(1800,dist*pd/q));pd=q}});
+const up=e=>{pts.delete(e.pointerId);if(!pts.size)drag=false;pd=0};cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{dist=Math.max(60,Math.min(1800,dist*(1+e.deltaY*.001)))},{passive:true});
+const rs=()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()};addEventListener('resize',rs);rs();
+
+const clk=new THREE.Clock(),Mx=new THREE.Matrix4();
+(function tick(){
+ const dt=Math.min(clk.getDelta(),.05),tm=clk.elapsedTime,si=d/ds,i=Math.floor(si)%N;
+ boost=Math.max(0,boost-dt);
+ spd+=((78-Math.min(42,Math.abs(ks[i])*1400))*(boost>0?1.6:1)-spd)*Math.min(1,dt*(boost>0?4:1.5));
+ d=(d+spd*dt)%L;const ni=d/ds;
+ pads.forEach(p0=>{if(ni>=p0&&ni<p0+16&&!(si>=p0&&si<p0+16))boost=1.6});
+ const f=at(ni);car.position.copy(f.p).addScaledVector(f.u,.55);car.quaternion.setFromRotationMatrix(Mx.makeBasis(f.r.clone().negate(),f.u,f.t));
+ if(mode=='drive'){
+  const k=Math.min(1,1-Math.exp(-7*dt));
+  cam.position.lerp(f.p.clone().addScaledVector(f.t,-(12+spd*.08)).addScaledVector(f.u,4.6+boost*.6),k);
+  cam.up.lerp(f.u,k).normalize();look.lerp(f.p.clone().addScaledVector(f.t,22).addScaledVector(f.u,1.2),Math.min(1,k*1.4));
+  cam.lookAt(look);cam.fov=60+boost*10;cam.updateProjectionMatrix();
+ }else{
+  if(!drag&&dist>500)yaw+=dt*.08;
+  const cp=Math.cos(pit);cam.position.set(tgt.x+Math.sin(yaw)*cp*dist,tgt.y+Math.sin(pit)*dist,tgt.z+Math.cos(yaw)*cp*dist);
+  cam.up.set(0,1,0);cam.lookAt(tgt);if(cam.fov!=60){cam.fov=60;cam.updateProjectionMatrix()}
+ }
+ pk.forEach((m,j)=>{m.rotation.y=tm*2+j;m.rotation.x=tm*1.3});
+ padMat.opacity=.5+.5*Math.abs(Math.sin(tm*7));
+ $('#spd').textContent=Math.round(spd*3.6);$('#bst').style.opacity=boost>0?1:0;
+ mc.clearRect(0,0,W,W);mc.drawImage(base,0,0);mc.fillStyle='#f97316';mc.beginPath();mc.arc(sx(f.p.x),sz(f.p.z),5,0,7);mc.fill();
+ R.render(sc,cam);requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
